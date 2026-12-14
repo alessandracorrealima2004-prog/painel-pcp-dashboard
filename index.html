@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PCP Dashboard | Multiaços</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="container">
+    <aside class="sidebar">
+        <div class="logo">
+            <h2>PCP DASHBOARD</h2>
+            <span>Gestão da Produção</span>
+        </div>
+
+        <nav class="menu">
+            <a href="#visaoGeral" class="menu-item active">Visão Geral</a>
+            <a href="#tabelaOrdens" class="menu-item">Ordens de Produção</a>
+            <a href="#tabelaOrdens" class="menu-item">Ordens de Serviço</a>
+            <a href="#tabelaOrdens" class="menu-item">Pendências</a>
+            <a href="#importacaoERP" class="menu-item">Atualização de Dados</a>
+        </nav>
+
+        <div class="sidebar-footer">
+            <p>Sistema PCP</p>
+            <small>Versão 1.3</small>
+        </div>
+    </aside>
+
+    <main class="main-content">
+        <header class="header" id="visaoGeral">
+            <div>
+                <h1>Visão Geral</h1>
+                <p>Acompanhamento e controle da produção</p>
+            </div>
+            <div class="user-info"><span>Administrador</span></div>
+        </header>
+
+        <section class="dashboard-cards">
+            <div class="card">
+                <h3>Ordens de Produção</h3>
+                <p id="totalOP">0</p>
+                <span>OPs manuais e pendentes do ERP</span>
+            </div>
+            <div class="card">
+                <h3>Ordens de Serviço</h3>
+                <p id="totalOS">0</p>
+                <span>OSs aprovadas no cruzamento</span>
+            </div>
+            <div class="card">
+                <h3>Pendências</h3>
+                <p id="totalPendencias">0</p>
+                <span>OPs pendentes segundo a macro e cadastro manual</span>
+            </div>
+            <div class="card">
+                <h3>Em Produção</h3>
+                <p id="totalProducao">0</p>
+                <span>Cadastros manuais em andamento</span>
+            </div>
+        </section>
+
+        <section class="content-section importacao-section" id="importacaoERP">
+            <div class="section-header">
+                <h2>Atualização de Dados</h2>
+                <span>Integração com a Macro Coração</span>
+            </div>
+
+            <div class="importacao-box">
+                <div class="form-group">
+                    <label for="arquivoERP">1. Relatório ERP</label>
+                    <input type="file" id="arquivoERP" accept=".xls,.xlsx,.xlsm,.xlsb">
+                    <small>Planilha com as 12 colunas originais, na aba RELATORIO ERP.</small>
+                </div>
+
+                <div class="form-group">
+                    <label for="arquivoRelOS">2. RELATORIO OS</label>
+                    <input type="file" id="arquivoRelOS" accept=".xls,.xlsx,.xlsm,.xlsb">
+                    <small>Relatório de OS: número na coluna A, cliente na C e entrega na E.</small>
+                </div>
+
+                <div class="form-group">
+                    <label for="arquivoSeparacao">3. Arquivo de Separação</label>
+                    <input type="file" id="arquivoSeparacao" accept=".xls,.xlsx,.xlsm,.xlsb">
+                    <small>Arquivo com a aba do dia útil anterior, conforme a rotina da macro.</small>
+                </div>
+
+                <div class="form-group">
+                    <label for="feriados">Feriados</label>
+                    <textarea id="feriados" rows="3" placeholder="Um por linha. Exemplo: 25/12/2026"></textarea>
+                    <small>Informe as mesmas datas cadastradas na aba FERIADOS da macro. Sem elas, o cálculo do dia útil anterior pode divergir.</small>
+                </div>
+
+                <button type="button" id="btnImportarERP" class="btn-primary">Processar relatórios</button>
+                <div id="mensagemImportacao" class="mensagem-importacao" role="status">Aguardando seleção dos arquivos.</div>
+                <div id="resumoImportacao" class="resumo-importacao"></div>
+            </div>
+        </section>
+
+        <section class="content-section cadastro-section">
+            <div class="section-header">
+                <h2>Cadastro Manual de Ordem de Produção</h2>
+            </div>
+
+            <form id="formOP">
+                <div class="form-grid">
+                    <div class="form-group">
+                        <label for="numeroOP">Número da OP</label>
+                        <input type="text" id="numeroOP" placeholder="Ex: OP-1006" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="clienteOP">Cliente</label>
+                        <input type="text" id="clienteOP" placeholder="Nome do cliente" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="descricaoOP">Descrição do produto</label>
+                        <input type="text" id="descricaoOP" placeholder="Descrição da produção" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="entregaOP">Data de entrega</label>
+                        <input type="date" id="entregaOP" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="statusOP">Status</label>
+                        <select id="statusOP" required>
+                            <option value="Pendente de lançamento">Pendente de lançamento</option>
+                            <option value="Em produção">Em produção</option>
+                            <option value="Aguardando processo">Aguardando processo</option>
+                            <option value="Qualidade">Qualidade</option>
+                        </select>
+                    </div>
+                </div>
+                <button type="submit" class="btn-primary">+ Cadastrar OP</button>
+            </form>
+        </section>
+
+        <section class="content-section" id="tabelaOrdens">
+            <div class="section-header">
+                <h2>Ordens e Pendências</h2>
+                <span>OPs e OSs</span>
+            </div>
+            <div class="table-container">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Nº</th><th>Cliente</th><th>Descrição</th><th>Entrega</th>
+                            <th>Prioridade</th><th>Data de Corte</th><th>Dias</th>
+                            <th>Status / Classificação</th><th>Origem</th><th>Ações</th>
+                        </tr>
+                    </thead>
+                    <tbody id="tabelaOP">
+                        <tr><td colspan="10">Aguardando carregamento...</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <footer class="main-footer">
+            <p>PCP Dashboard © 2026 | Multiaços</p>
+        </footer>
+    </main>
+</div>
+
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+<script src="script.js"></script>
+</body>
+</html>
