@@ -1,726 +1,2150 @@
-/* =====================================================
-   PCP DASHBOARD - MULTIACOS
-   INTEGRACAO COM A MACRO CORACAO
-===================================================== */
 
-/* 1. DADOS INICIAIS E ARMAZENAMENTO */
+"use strict";
 
-const dadosIniciaisOP = [
-    { numero: "OP-1001", cliente: "Metalúrgica Alfa", descricao: "Chapa de aço carbono", entrega: "2026-12-18", status: "Em produção" },
-    { numero: "OP-1002", cliente: "Indústria Beta", descricao: "Conjunto estrutural", entrega: "2026-12-19", status: "Aguardando processo" },
-    { numero: "OP-1003", cliente: "Empresa Gama", descricao: "Peça industrial", entrega: "2026-12-20", status: "Qualidade" },
-    { numero: "OP-1004", cliente: "Metalúrgica Alfa", descricao: "Perfil metálico", entrega: "2026-12-22", status: "Em produção" },
-    { numero: "OP-1005", cliente: "Indústria Delta", descricao: "Componente metálico", entrega: "2026-12-23", status: "Pendente de lançamento" }
-];
+// =====================================================
+// PAINEL PCP - MULTIAÇOS
+// TRÊS ARQUIVOS / SEM NODE.JS / SEM SERVIDOR LOCAL
+// =====================================================
 
-function carregarDados(chave, dadosIniciais) {
-    const salvo = localStorage.getItem(chave);
+const CONFIG = {
+    abasERP: [
+        "Carga de Máquinas",
+        "RELATORIO ERP"
+    ],
+    linhaMaximaCabecalhoOS: 20
+};
 
-    if (salvo) {
-        try {
-            const dados = JSON.parse(salvo);
-            if (Array.isArray(dados)) return dados;
-        } catch (erro) {
-            console.error(`Erro ao carregar ${chave}:`, erro);
+let dadosProcessados = {
+    ops: [],
+    oss: [],
+    ossPendentes: [],
+    ossLancadas: [],
+    atualizadoEm: null,
+    arquivoERP: "",
+    arquivoOS: "",
+    arquivoRelatorioOS: "",
+    dataSeparacao: null
+};
+
+// =====================================================
+// INICIALIZAÇÃO
+// =====================================================
+
+document.addEventListener("DOMContentLoaded", () => {
+    const botao = document.getElementById("btnImportarERP");
+    const botaoExportar = document.getElementById("btnExportarExcel");
+
+    if (botao) {
+        botao.addEventListener("click", processarRelatorios);
+    }
+
+    if (botaoExportar) {
+        botaoExportar.addEventListener("click", exportarRelatorioExcel);
+        botaoExportar.disabled = true;
+    }
+
+    configurarBotaoEmail();
+    configurarMenu();
+
+    atualizarIndicadores();
+    renderizarRelatorio();
+    renderizarAcompanhamentoOS();
+    renderizarGraficos();
+});
+
+// =====================================================
+// MENU LATERAL
+// CONTROLE ÚNICO DE CLIQUE E ROLAGEM
+// =====================================================
+
+function configurarMenu() {
+    const links = Array.from(
+        document.querySelectorAll(".menu-link")
+    );
+
+    const secoes = links
+        .map(link => {
+            const destino = link.getAttribute("href");
+
+            if (!destino || !destino.startsWith("#")) {
+                return null;
+            }
+
+            const secao = document.querySelector(destino);
+
+            if (!secao) {
+                return null;
+            }
+
+            return {
+                link,
+                secao
+            };
+        })
+        .filter(Boolean);
+
+    let agendado = false;
+
+    function secaoEstaVisivel(secao) {
+        if (!secao) {
+            return false;
+        }
+
+        const estilo = window.getComputedStyle(secao);
+
+        return (
+            estilo.display !== "none" &&
+            estilo.visibility !== "hidden" &&
+            secao.getClientRects().length > 0
+        );
+    }
+
+    function ativarMenu(linkAtivo) {
+        links.forEach(link => {
+            const ativo = link === linkAtivo;
+
+            link.classList.toggle("ativo", ativo);
+
+            if (ativo) {
+                link.setAttribute("aria-current", "location");
+            } else {
+                link.removeAttribute("aria-current");
+            }
+        });
+    }
+
+    function verificarSecaoAtiva() {
+        const secoesVisiveis = secoes.filter(item =>
+            secaoEstaVisivel(item.secao)
+        );
+
+        if (secoesVisiveis.length === 0) {
+            agendado = false;
+            return;
+        }
+
+        const pontoReferencia = window.innerHeight * 0.35;
+
+        let secaoAtiva = secoesVisiveis[0];
+
+        secoesVisiveis.forEach(item => {
+            const posicao = item.secao.getBoundingClientRect().top;
+
+            if (posicao <= pontoReferencia) {
+                secaoAtiva = item;
+            }
+        });
+
+        const chegouAoFinal =
+            window.innerHeight + window.scrollY >=
+            document.documentElement.scrollHeight - 5;
+
+        if (chegouAoFinal) {
+            secaoAtiva = secoesVisiveis[
+                secoesVisiveis.length - 1
+            ];
+        }
+
+        ativarMenu(secaoAtiva.link);
+
+        agendado = false;
+    }
+
+    function agendarVerificacao() {
+        if (agendado) {
+            return;
+        }
+
+        agendado = true;
+
+        window.requestAnimationFrame(verificarSecaoAtiva);
+    }
+
+    links.forEach(item => {
+        item.addEventListener("click", () => {
+            if (!secaoEstaVisivel(item.secao)) {
+                return;
+            }
+
+            ativarMenu(item.link);
+        });
+    });
+
+    // Rolagem normal da janela
+    window.addEventListener(
+        "scroll",
+        agendarVerificacao,
+        { passive: true }
+    );
+
+    // Captura a rolagem de elementos internos
+    document.addEventListener(
+        "scroll",
+        agendarVerificacao,
+        {
+            passive: true,
+            capture: true
+        }
+    );
+
+    window.addEventListener(
+        "resize",
+        agendarVerificacao
+    );
+
+    window.addEventListener(
+        "hashchange",
+        agendarVerificacao
+    );
+
+    const hashInicial = window.location.hash;
+
+    if (hashInicial) {
+        const itemInicial = secoes.find(
+            item => item.secao.id === hashInicial.substring(1)
+        );
+
+        if (
+            itemInicial &&
+            secaoEstaVisivel(itemInicial.secao)
+        ) {
+            ativarMenu(itemInicial.link);
         }
     }
 
-    localStorage.setItem(chave, JSON.stringify(dadosIniciais));
-    return [...dadosIniciais];
+    agendarVerificacao();
 }
 
-let ordensManuais = carregarDados("pcp_ordens_producao", dadosIniciaisOP);
-let dadosERPImportados = carregarDados("pcp_dados_erp_completos", []);
+// =====================================================
+// PROCESSAMENTO PRINCIPAL
+// =====================================================
 
-/* Migração: recupera ERP salvo na versão anterior, se necessário. */
-if (dadosERPImportados.length === 0) {
-    dadosERPImportados = carregarDados("pcp_ordens_erp", []);
+async function processarRelatorios() {
+    const arquivoERP = document.getElementById("arquivoERP")?.files?.[0];
+    const arquivoOS = document.getElementById("arquivoOS")?.files?.[0];
+    const arquivoRelatorioOS = document.getElementById("arquivoRelatorioOS")?.files?.[0];
+
+    const resumo = document.getElementById("resumoImportacao");
+    const botao = document.getElementById("btnImportarERP");
+
+    try {
+        if (!arquivoERP) {
+            throw new Error("Selecione o arquivo do Relatório ERP.");
+        }
+
+        if (!arquivoOS) {
+            throw new Error("Selecione o arquivo de OS / Separação.");
+        }
+
+        if (!arquivoRelatorioOS) {
+            throw new Error("Selecione o Relatório de OS extraído do sistema.");
+        }
+
+        if (typeof XLSX === "undefined") {
+            throw new Error(
+                "A biblioteca XLSX não foi carregada. Verifique sua conexão com a internet."
+            );
+        }
+
+        if (botao) {
+            botao.disabled = true;
+            botao.textContent = "Processando arquivos...";
+        }
+
+        definirTexto("mensagemImportacao", "Lendo os três arquivos selecionados...");
+        definirTexto("resumoImportacao", "");
+
+        const wbERP = await lerArquivoExcel(arquivoERP);
+        const wbOS = await lerArquivoExcel(arquivoOS);
+        const wbRelatorioOS = await lerArquivoExcel(arquivoRelatorioOS);
+
+        const wsERP = localizarUmaDasAbas(
+            wbERP,
+            CONFIG.abasERP
+        );
+
+        if (!wsERP) {
+            throw new Error(
+                'Não encontrei a aba "Carga de Máquinas" ou "RELATORIO ERP" no arquivo ERP.'
+            );
+        }
+
+        const hoje = dataSemHorario(new Date());
+        const dataBuscaOS = ultimoDiaUtilAnterior(hoje);
+
+        const nomeAbaOS = String(
+            dataBuscaOS.getDate()
+        ).padStart(2, "0");
+
+        definirTexto(
+            "mensagemImportacao",
+            `Localizando a aba ${nomeAbaOS} do arquivo de Separação...`
+        );
+
+        const nomeAbaEncontrada = localizarAbaDiaria(
+            wbOS,
+            dataBuscaOS
+        );
+
+        if (!nomeAbaEncontrada) {
+            throw new Error(
+                `A aba "${nomeAbaOS}" não foi encontrada no arquivo selecionado. ` +
+                `Data procurada: ${formatarData(dataBuscaOS)}. ` +
+                `Confira se selecionou o arquivo do mês correto.`
+            );
+        }
+
+        const wsSeparacao = wbOS.Sheets[nomeAbaEncontrada];
+
+        definirTexto(
+            "mensagemImportacao",
+            "Processando Ordens de Produção..."
+        );
+
+        const ops = processarOPs(wsERP, hoje);
+
+        definirTexto(
+            "mensagemImportacao",
+            "Lendo Ordens de Serviço da Separação..."
+        );
+
+        const oss = processarOSs(wsSeparacao);
+
+        definirTexto(
+            "mensagemImportacao",
+            "Comparando as OSs com o relatório extraído do sistema..."
+        );
+
+        const numerosOSSistema = extrairOSsDoRelatorioSistema(
+            wbRelatorioOS
+        );
+
+        const resultadoComparacao = compararOSs(
+            oss,
+            numerosOSSistema
+        );
+
+        dadosProcessados = {
+            ops,
+            oss: resultadoComparacao.todas,
+            ossPendentes: resultadoComparacao.pendentes,
+            ossLancadas: resultadoComparacao.lancadas,
+            atualizadoEm: new Date(),
+            arquivoERP: arquivoERP.name,
+            arquivoOS: arquivoOS.name,
+            arquivoRelatorioOS: arquivoRelatorioOS.name,
+            dataSeparacao: dataBuscaOS
+        };
+
+        atualizarIndicadores();
+        renderizarRelatorio();
+        renderizarAcompanhamentoOS();
+        renderizarGraficos();
+        atualizarDataAtualizacao();
+
+        const botaoExportar = document.getElementById("btnExportarExcel");
+
+        if (botaoExportar) {
+            botaoExportar.disabled = false;
+        }
+
+        const botaoEmail = document.getElementById("btnPrepararEmail");
+
+        if (botaoEmail) {
+            botaoEmail.disabled = false;
+        }
+
+        definirTexto("mensagemExportacao", "");
+        definirTexto("mensagemEmail", "");
+
+        const aguardandoOutros = ops.filter(
+            op => op.prioridade === 35
+        ).length;
+
+        const qualidade = ops.filter(
+            op => op.prioridade === 40
+        ).length;
+
+        const opsComDataVencida = ops.filter(
+            op => op.prioridade >= 1 && op.prioridade <= 31
+        ).length;
+
+        definirTexto(
+            "mensagemImportacao",
+            "Relatórios processados com sucesso!"
+        );
+
+        if (resumo) {
+            resumo.innerHTML = `
+                <strong>Resumo da atualização</strong>
+
+                <p>OPs com data de corte vencida: ${opsComDataVencida}</p>
+
+                <p>OPs aguardando outros processos: ${aguardandoOutros}</p>
+
+                <p>OPs em Qualidade: ${qualidade}</p>
+
+                <p>OSs pendentes: ${resultadoComparacao.pendentes.length}</p>
+
+                <p>Total de pendências: ${ops.length + resultadoComparacao.pendentes.length}</p>
+
+                <p>
+                    Aba de Separação consultada:
+                    ${escaparHTML(nomeAbaEncontrada)}
+                </p>
+
+                <p>
+                    Data de referência:
+                    ${formatarData(dataBuscaOS)}
+                </p>
+
+                <p>
+                    Arquivo ERP:
+                    ${escaparHTML(arquivoERP.name)}
+                </p>
+
+                <p>
+                    Arquivo Separação:
+                    ${escaparHTML(arquivoOS.name)}
+                </p>
+
+                <p>
+                    Relatório de OS:
+                    ${escaparHTML(arquivoRelatorioOS.name)}
+                </p>
+
+                <p>
+                    Atualizado em:
+                    ${formatarDataHora(new Date())}
+                </p>
+            `;
+        }
+
+    } catch (erro) {
+        console.error("Erro ao processar relatórios:", erro);
+
+        definirTexto("mensagemImportacao", erro.message);
+
+        definirTexto(
+            "resumoImportacao",
+            "A atualização não foi concluída. Confira os arquivos e as abas selecionadas."
+        );
+
+    } finally {
+        if (botao) {
+            botao.disabled = false;
+            botao.textContent = "Atualizar Relatório";
+        }
+    }
 }
 
-let ordensERP = processarOPsERP(dadosERPImportados, dataLocal(new Date()));
-let ordensServico = carregarDados("pcp_ordens_servico", []);
-let indiceEdicao = null;
+// =====================================================
+// LER ARQUIVO EXCEL
+// =====================================================
 
+async function lerArquivoExcel(arquivo) {
+    const buffer = await arquivo.arrayBuffer();
 
-/* 2. FUNÇÕES BÁSICAS */
-
-function dataLocal(data) {
-    return new Date(data.getFullYear(), data.getMonth(), data.getDate());
+    return XLSX.read(buffer, {
+        type: "array",
+        cellDates: true
+    });
 }
 
-function formatarISO(data) {
-    const ano = data.getFullYear();
-    const mes = String(data.getMonth() + 1).padStart(2, "0");
-    const dia = String(data.getDate()).padStart(2, "0");
-    return `${ano}-${mes}-${dia}`;
+// =====================================================
+// LOCALIZAR ABA
+// =====================================================
+
+function localizarAba(workbook, nomeProcurado) {
+    const procurado = normalizarCabecalho(nomeProcurado);
+
+    const nomeEncontrado = workbook.SheetNames.find(
+        nome => normalizarCabecalho(nome) === procurado
+    );
+
+    return nomeEncontrado
+        ? workbook.Sheets[nomeEncontrado]
+        : null;
 }
 
-function dataDoISO(valor) {
-    if (!valor) return null;
-    const partes = String(valor).split("-").map(Number);
-    if (partes.length !== 3 || partes.some(Number.isNaN)) return null;
+// =====================================================
+// LOCALIZAR UMA DAS ABAS DO ERP
+// =====================================================
 
-    const data = new Date(partes[0], partes[1] - 1, partes[2]);
-    return Number.isNaN(data.getTime()) ? null : data;
-}
+function localizarUmaDasAbas(workbook, nomes) {
+    for (const nome of nomes) {
+        const aba = localizarAba(workbook, nome);
 
-function formatarData(data) {
-    if (!data) return "-";
-    const partes = String(data).split("-");
-    if (partes.length !== 3) return String(data);
-    return `${partes[2]}/${partes[1]}/${partes[0]}`;
-}
-
-function normalizarDataERP(valor) {
-    if (valor === null || valor === undefined || valor === "") return "";
-
-    if (valor instanceof Date && !Number.isNaN(valor.getTime())) {
-        return formatarISO(valor);
+        if (aba) {
+            return aba;
+        }
     }
 
-    if (typeof valor === "number" && typeof XLSX !== "undefined") {
-        const data = XLSX.SSF.parse_date_code(valor);
-        if (!data) return "";
-        return `${data.y}-${String(data.m).padStart(2, "0")}-${String(data.d).padStart(2, "0")}`;
+    return null;
+}
+
+// =====================================================
+// LOCALIZAR ABA DIÁRIA
+// =====================================================
+
+function localizarAbaDiaria(workbook, data) {
+    const dia = String(data.getDate()).padStart(2, "0");
+    const mes = String(data.getMonth() + 1).padStart(2, "0");
+
+    const alternativas = [
+        dia,
+        String(data.getDate()),
+        `${dia}-${mes}`,
+        `${dia}.${mes}`,
+        `${dia}/${mes}`
+    ];
+
+    for (const alternativa of alternativas) {
+        const encontrada = workbook.SheetNames.find(
+            nome =>
+                normalizarCabecalho(nome) ===
+                normalizarCabecalho(alternativa)
+        );
+
+        if (encontrada) {
+            return encontrada;
+        }
+    }
+
+    return null;
+}
+
+// =====================================================
+// CONVERTER ABA EM MATRIZ
+// =====================================================
+
+function planilhaEmMatriz(aba) {
+    return XLSX.utils.sheet_to_json(aba, {
+        header: 1,
+        defval: "",
+        raw: true
+    });
+}
+
+// =====================================================
+// PROCESSAR OPs
+// REGRAS DA MACRO CORAÇÃO
+// =====================================================
+
+function processarOPs(aba, hoje) {
+    const linhas = planilhaEmMatriz(aba);
+    const ops = [];
+    const diaAtual = hoje.getDate();
+
+    /*
+        COLUNAS DO ERP:
+
+        A = Recurso
+        B = Ordem de Produção
+        F = Prioridade
+        G = Status (não utilizado como prioridade)
+        H = 1ª Data Entrega
+        I = Cliente
+
+        REGRAS:
+
+        1 a 31 = Dia de corte
+        33 = Ignorar
+        35 = Aguardando outros processos
+        40 = Qualidade
+        Demais valores = Ignorar
+    */
+
+    for (let i = 1; i < linhas.length; i++) {
+        const linha = linhas[i];
+
+        const recurso = linha[0];
+        const ordem = linha[1];
+        const prioridadeOriginal = linha[5];
+        const primeiraEntrega = linha[7];
+        const cliente = linha[8];
+
+        const numero = String(ordem ?? "").trim();
+
+        if (!numero) {
+            continue;
+        }
+
+        const prioridade = converterNumero(prioridadeOriginal);
+
+        if (
+            prioridade === null ||
+            !Number.isInteger(prioridade)
+        ) {
+            continue;
+        }
+
+        if (prioridade === 33) {
+            continue;
+        }
+
+        const dataEntrega = converterData(primeiraEntrega);
+
+        const dadosOP = {
+            numero,
+            cliente: String(cliente ?? "").trim(),
+            recurso: String(recurso ?? "").trim(),
+            dataCorte: null,
+            dias: null,
+            dataEntrega,
+            prioridade,
+            tipo: "OP"
+        };
+
+        if (prioridade === 35) {
+            ops.push({
+                ...dadosOP,
+                classificacao: "Aguardando outros processos"
+            });
+
+            continue;
+        }
+
+        if (prioridade === 40) {
+            ops.push({
+                ...dadosOP,
+                classificacao: "Qualidade"
+            });
+
+            continue;
+        }
+
+        if (prioridade < 1 || prioridade > 31) {
+            continue;
+        }
+
+        let anoCorte = hoje.getFullYear();
+        let mesCorte = hoje.getMonth();
+
+        if (prioridade > diaAtual) {
+            mesCorte--;
+        }
+
+        const ultimoDiaMes = new Date(
+            anoCorte,
+            mesCorte + 1,
+            0
+        ).getDate();
+
+        const diaCorte = Math.min(
+            prioridade,
+            ultimoDiaMes
+        );
+
+        const dataCorte = new Date(
+            anoCorte,
+            mesCorte,
+            diaCorte
+        );
+
+        if (dataCorte.getTime() >= hoje.getTime()) {
+            continue;
+        }
+
+        const dias = Math.round(
+            (hoje.getTime() - dataCorte.getTime()) /
+            86400000
+        );
+
+        ops.push({
+            ...dadosOP,
+            dataCorte,
+            dias,
+            classificacao: "Data de corte"
+        });
+    }
+
+    ops.sort((a, b) => {
+        if (a.dataCorte && !b.dataCorte) {
+            return -1;
+        }
+
+        if (!a.dataCorte && b.dataCorte) {
+            return 1;
+        }
+
+        if (a.dataCorte && b.dataCorte) {
+            const diferenca = a.dataCorte - b.dataCorte;
+
+            if (diferenca !== 0) {
+                return diferenca;
+            }
+        }
+
+        return compararDatas(
+            a.dataEntrega,
+            b.dataEntrega
+        );
+    });
+
+    return ops;
+}
+
+// =====================================================
+// PROCESSAR OSs DA SEPARAÇÃO
+// UTILIZA SOMENTE O.S. E CLIENTE
+// =====================================================
+
+function processarOSs(aba) {
+    const linhas = planilhaEmMatriz(aba);
+    const oss = [];
+    const osAdicionadas = new Set();
+
+    const estrutura = localizarCabecalhosOS(linhas);
+
+    if (!estrutura) {
+        throw new Error(
+            'Não encontrei os cabeçalhos "O.S." e "Cliente" na aba diária de Separação.'
+        );
+    }
+
+    const {
+        linhaCabecalho,
+        colunaOS,
+        colunaCliente
+    } = estrutura;
+
+    for (
+        let i = linhaCabecalho + 1;
+        i < linhas.length;
+        i++
+    ) {
+        const linha = linhas[i];
+
+        const numeroOriginal = String(
+            linha[colunaOS] ?? ""
+        ).trim();
+
+        const cliente = String(
+            linha[colunaCliente] ?? ""
+        ).trim();
+
+        if (!numeroOriginal || !cliente) {
+            continue;
+        }
+
+        const numero = normalizarOS(numeroOriginal);
+
+        if (!numero || osAdicionadas.has(numero)) {
+            continue;
+        }
+
+        oss.push({
+            numero,
+            cliente,
+            recurso: "",
+            dataCorte: null,
+            dias: null,
+            dataEntrega: null,
+            tipo: "OS",
+            situacao: ""
+        });
+
+        osAdicionadas.add(numero);
+    }
+
+    return oss;
+}
+
+// =====================================================
+// LOCALIZAR CABEÇALHOS DA SEPARAÇÃO
+// =====================================================
+
+function localizarCabecalhosOS(linhas) {
+    for (
+        let i = 0;
+        i < Math.min(
+            linhas.length,
+            CONFIG.linhaMaximaCabecalhoOS
+        );
+        i++
+    ) {
+        const cabecalho = linhas[i];
+
+        let colunaOS = -1;
+        let colunaCliente = -1;
+
+        for (let j = 0; j < cabecalho.length; j++) {
+            const nome = normalizarCabecalho(cabecalho[j]);
+
+            if ([
+                "OS",
+                "NUMEROOS",
+                "NUMERODAOS",
+                "ORDEMDESERVICO"
+            ].includes(nome)) {
+                colunaOS = j;
+            }
+
+            if ([
+                "CLIENTE",
+                "NOMECLIENTE"
+            ].includes(nome)) {
+                colunaCliente = j;
+            }
+        }
+
+        if (colunaOS !== -1 && colunaCliente !== -1) {
+            return {
+                linhaCabecalho: i,
+                colunaOS,
+                colunaCliente
+            };
+        }
+    }
+
+    return null;
+}
+
+// =====================================================
+// EXTRAIR OSs DO RELATÓRIO DO SISTEMA
+// =====================================================
+
+function extrairOSsDoRelatorioSistema(workbook) {
+    for (const nomeAba of workbook.SheetNames) {
+        const aba = workbook.Sheets[nomeAba];
+        const linhas = planilhaEmMatriz(aba);
+
+        const estrutura = localizarCabecalhoRelatorioOS(linhas);
+
+        if (!estrutura) {
+            continue;
+        }
+
+        const numeros = new Set();
+
+        for (
+            let i = estrutura.linhaCabecalho + 1;
+            i < linhas.length;
+            i++
+        ) {
+            const valor = linhas[i][0];
+
+            if (
+                valor === null ||
+                valor === undefined ||
+                String(valor).trim() === ""
+            ) {
+                continue;
+            }
+
+            const numero = normalizarOS(valor);
+
+            if (numero) {
+                numeros.add(numero);
+            }
+        }
+
+        if (numeros.size > 0) {
+            return numeros;
+        }
+    }
+
+    throw new Error(
+        'Não encontrei OSs no Relatório de OS. Confira se a coluna A contém o cabeçalho "O.S." e se o arquivo correto foi selecionado.'
+    );
+}
+
+// =====================================================
+// LOCALIZAR CABEÇALHO DO RELATÓRIO DE OS
+// =====================================================
+
+function localizarCabecalhoRelatorioOS(linhas) {
+    const limite = Math.min(linhas.length, 30);
+
+    for (let i = 0; i < limite; i++) {
+        const colunaA = normalizarCabecalho(linhas[i][0]);
+        const colunaC = normalizarCabecalho(linhas[i][2]);
+
+        const cabecalhoOS = [
+            "OS",
+            "NUMEROOS",
+            "NUMERODAOS",
+            "ORDEMDESERVICO"
+        ].includes(colunaA);
+
+        const cabecalhoCliente = [
+            "CLIENTE",
+            "NOMECLIENTE"
+        ].includes(colunaC);
+
+        if (cabecalhoOS && cabecalhoCliente) {
+            return {
+                linhaCabecalho: i
+            };
+        }
+    }
+
+    return null;
+}
+
+// =====================================================
+// COMPARAR OSs
+// =====================================================
+
+function compararOSs(ossSeparacao, numerosOSSistema) {
+    const todas = [];
+    const pendentes = [];
+    const lancadas = [];
+
+    for (const os of ossSeparacao) {
+        const estaNoSistema = numerosOSSistema.has(
+            normalizarOS(os.numero)
+        );
+
+        const registro = {
+            ...os,
+            situacao: estaNoSistema
+                ? "Pendente"
+                : "Já lançada"
+        };
+
+        todas.push(registro);
+
+        if (estaNoSistema) {
+            pendentes.push(registro);
+        } else {
+            lancadas.push(registro);
+        }
+    }
+
+    return {
+        todas,
+        pendentes,
+        lancadas
+    };
+}
+
+// =====================================================
+// NORMALIZAR NÚMERO DA OS
+// =====================================================
+
+function normalizarOS(valor) {
+    return String(valor ?? "")
+        .replace(/\u00A0/g, " ")
+        .replace(/\t/g, "")
+        .trim()
+        .split("/")[0]
+        .trim();
+}
+
+// =====================================================
+// NORMALIZAR CABEÇALHOS
+// =====================================================
+
+function normalizarCabecalho(valor) {
+    return String(valor ?? "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/\u00A0/g, " ")
+        .replace(/[.]/g, "")
+        .replace(/\s+/g, "")
+        .replace(/[_-]/g, "")
+        .trim()
+        .toUpperCase();
+}
+
+// =====================================================
+// ÚLTIMO DIA ÚTIL ANTERIOR
+// SÁBADOS E DOMINGOS
+// =====================================================
+
+function ultimoDiaUtilAnterior(data) {
+    const resultado = dataSemHorario(data);
+
+    resultado.setDate(resultado.getDate() - 1);
+
+    while (
+        resultado.getDay() === 0 ||
+        resultado.getDay() === 6
+    ) {
+        resultado.setDate(resultado.getDate() - 1);
+    }
+
+    return resultado;
+}
+
+// =====================================================
+// ATUALIZAR INDICADORES
+// =====================================================
+
+function atualizarIndicadores() {
+    const totalOP = dadosProcessados.ops.length;
+    const totalOS = dadosProcessados.ossPendentes.length;
+    const totalPendencias = totalOP + totalOS;
+
+    definirTexto("totalOP", totalOP);
+    definirTexto("totalOS", totalOS);
+    definirTexto("totalPendencias", totalPendencias);
+
+    definirTexto(
+        "total-registros",
+        `${totalPendencias} registros`
+    );
+
+    definirTexto(
+        "resumo-pendencias",
+        `Pendências: ${totalOP} OP's + ${totalOS} OS`
+    );
+
+    definirTexto(
+        "total-os-pendentes",
+        `${totalOS} OSs pendentes`
+    );
+}
+
+// =====================================================
+// DEFINIR TEXTO
+// =====================================================
+
+function definirTexto(id, valor) {
+    const elemento = document.getElementById(id);
+
+    if (elemento) {
+        elemento.textContent = valor;
+    }
+}
+
+// =====================================================
+// RENDERIZAR RELATÓRIO PRINCIPAL
+// =====================================================
+
+function renderizarRelatorio() {
+    const corpo = document.getElementById("corpo-relatorio");
+
+    if (!corpo) {
+        return;
+    }
+
+    corpo.replaceChildren();
+
+    const registros = [
+        ...dadosProcessados.ops,
+        ...dadosProcessados.ossPendentes
+    ];
+
+    if (registros.length === 0) {
+        adicionarLinhaVazia(
+            corpo,
+            "Nenhuma pendência encontrada."
+        );
+
+        return;
+    }
+
+    registros.forEach((registro, indice) => {
+        const linha = document.createElement("tr");
+
+        let valorDataCorte = formatarDataCurta(
+            registro.dataCorte
+        );
+
+        if (
+            registro.prioridade === 35 ||
+            registro.prioridade === 40
+        ) {
+            valorDataCorte = registro.classificacao;
+        }
+
+        const valores = [
+            indice + 1,
+            registro.cliente,
+            registro.numero,
+            registro.recurso || "",
+            valorDataCorte,
+            registro.dias ?? "",
+            formatarData(registro.dataEntrega)
+        ];
+
+        valores.forEach(valor => {
+            const celula = document.createElement("td");
+            celula.textContent = valor ?? "";
+            linha.appendChild(celula);
+        });
+
+        linha.dataset.tipo = registro.tipo;
+
+        if (registro.prioridade === 35) {
+            linha.dataset.prioridade = "35";
+            linha.classList.add("op-outros-processos");
+        }
+
+        if (registro.prioridade === 40) {
+            linha.dataset.prioridade = "40";
+            linha.classList.add("op-qualidade");
+        }
+
+        corpo.appendChild(linha);
+    });
+}
+
+// =====================================================
+// CONFIGURAR BOTÃO PARA PREPARAR E-MAIL
+// =====================================================
+
+function configurarBotaoEmail() {
+    const botaoExcel = document.getElementById("btnExportarExcel");
+
+    if (!botaoExcel || document.getElementById("btnPrepararEmail")) {
+        return;
+    }
+
+    const botaoEmail = document.createElement("button");
+    botaoEmail.type = "button";
+    botaoEmail.id = "btnPrepararEmail";
+    botaoEmail.className = botaoExcel.className || "btn-primary";
+    botaoEmail.textContent = "Preparar e-mail do relatório";
+    botaoEmail.disabled = true;
+    botaoEmail.style.marginTop = "10px";
+    botaoEmail.addEventListener("click", prepararEmailRelatorio);
+
+    const mensagem = document.createElement("div");
+    mensagem.id = "mensagemEmail";
+    mensagem.className = "import-message";
+    mensagem.setAttribute("role", "status");
+
+    botaoExcel.insertAdjacentElement("afterend", botaoEmail);
+    botaoEmail.insertAdjacentElement("afterend", mensagem);
+}
+
+// =====================================================
+// PREPARAR E-MAIL DO RELATÓRIO
+// GERA UM ARQUIVO .EML PARA ABRIR NO OUTLOOK
+// =====================================================
+
+function prepararEmailRelatorio() {
+    const botao = document.getElementById("btnPrepararEmail");
+
+    const destinatariosPara = [
+        'Estela Martins <Estela.martins@multiacos.com>',
+        'Robson Costa <Robson.costa@multiacos.com>',
+        'Everaldo Orlandin <Everaldo.orlandin@multiacos.com>',
+        'Ricardo Ferreira <Ricardo.ferreira@multiacos.com>',
+        'Willians Bispo <Willians.bispo@multiacos.com>',
+        'Ronaldo Barros <Ronaldo.barros@multiacos.com>'
+    ];
+
+    const destinatariosCc = [
+        'Raissa Victorio <Raissa.victorio@multiacos.com>',
+        'Rafaella Pieroni <rafaella.pieroni@multiacos.com>'
+    ];
+
+    try {
+        if (!dadosProcessados.atualizadoEm) {
+            throw new Error("Atualize os três relatórios antes de preparar o e-mail.");
+        }
+
+        if (botao) {
+            botao.disabled = true;
+            botao.textContent = "Preparando e-mail...";
+        }
+
+        const registros = [
+            ...dadosProcessados.ops,
+            ...dadosProcessados.ossPendentes
+        ];
+
+        const totalOP = dadosProcessados.ops.length;
+        const totalOS = dadosProcessados.ossPendentes.length;
+        const totalPendencias = totalOP + totalOS;
+        const agora = dadosProcessados.atualizadoEm;
+
+        const dataAssunto = [
+            String(agora.getDate()).padStart(2, "0"),
+            String(agora.getMonth() + 1).padStart(2, "0"),
+            String(agora.getFullYear()).slice(-2)
+        ].join(".");
+
+        const assunto = `RELATÓRIO DE PENDÊNCIAS - ${dataAssunto}`;
+        const titulo = "RELATÓRIO DE OPs e OS's";
+
+        const linhasTabela = registros.length
+            ? registros.map((registro, indice) => {
+                let dataCorteOuClassificacao = formatarDataCurta(registro.dataCorte);
+
+                if (registro.prioridade === 35 || registro.prioridade === 40) {
+                    dataCorteOuClassificacao = registro.classificacao || "";
+                }
+
+                const valores = [
+                    indice + 1,
+                    registro.cliente || "",
+                    registro.numero || "",
+                    registro.recurso || "",
+                    dataCorteOuClassificacao,
+                    registro.dias ?? "",
+                    formatarData(registro.dataEntrega)
+                ];
+
+                return `<tr>${valores.map(valor =>
+                    `<td style="border:1px solid #d7e0e8;padding:8px 9px;text-align:left;vertical-align:top;">${escaparHTML(valor)}</td>`
+                ).join("")}</tr>`;
+            }).join("")
+            : '<tr><td colspan="7" style="border:1px solid #d7e0e8;padding:12px;text-align:center;">Nenhuma pendência encontrada.</td></tr>';
+
+        const html = `
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>${escaparHTML(titulo)}</title>
+</head>
+<body style="margin:0;padding:24px;background:#f3f6f9;font-family:Arial,Helvetica,sans-serif;color:#243447;">
+    <div style="max-width:1100px;margin:0 auto;background:#ffffff;border:1px solid #dce4ec;border-radius:8px;overflow:hidden;">
+        <div style="padding:22px 24px;background:#1f4e79;color:#ffffff;">
+            <h1 style="margin:0;font-size:22px;line-height:1.3;">${escaparHTML(titulo)}</h1>
+            <p style="margin:8px 0 0;font-size:13px;color:#eaf2f8;">ATUALIZADO EM ${escaparHTML(formatarDataHora(agora))}</p>
+        </div>
+        <div style="padding:20px 24px;">
+            <p style="margin:0 0 16px;">Prezados, bom dia.<br>Segue o relatório de pendências das OP’s e OS’s como solicitado.</p>
+            <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:separate;border-spacing:8px 0;margin:0 0 20px;">
+                <tr>
+                    <td style="width:33%;padding:12px;background:#edf3f8;border-radius:5px;"><div style="font-size:12px;color:#526779;">OPs pendentes</div><strong style="display:block;margin-top:4px;font-size:22px;color:#1f4e79;">${totalOP}</strong></td>
+                    <td style="width:33%;padding:12px;background:#edf3f8;border-radius:5px;"><div style="font-size:12px;color:#526779;">OSs pendentes</div><strong style="display:block;margin-top:4px;font-size:22px;color:#1f4e79;">${totalOS}</strong></td>
+                    <td style="width:33%;padding:12px;background:#edf3f8;border-radius:5px;"><div style="font-size:12px;color:#526779;">Total de pendências</div><strong style="display:block;margin-top:4px;font-size:22px;color:#1f4e79;">${totalPendencias}</strong></td>
+                </tr>
+            </table>
+            <div style="overflow-x:auto;">
+                <table cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;font-size:12px;">
+                    <thead>
+                        <tr style="background:#1f4e79;color:#ffffff;">
+                            ${["Nº", "Cliente 1ª Data Entrega", "OP's e OS's", "Recurso", "Data de Corte e Separação", "Dias", "1ª Data Entrega"].map(t => `<th style="border:1px solid #1f4e79;padding:10px 8px;text-align:left;white-space:nowrap;">${escaparHTML(t)}</th>`).join("")}
+                        </tr>
+                    </thead>
+                    <tbody>${linhasTabela}</tbody>
+                </table>
+            </div>
+            <p style="margin:18px 0 0;font-size:11px;color:#687887;">Relatório gerado automaticamente pelo Painel PCP | Multiaços.</p>
+        </div>
+    </div>
+</body>
+</html>`;
+
+        const textoPlano = [
+            "Prezados, bom dia.",
+            "Segue o relatório de pendências das OP’s e OS’s como solicitado.",
+            "",
+            `${titulo}`,
+            `Atualizado em: ${formatarDataHora(agora)}`,
+            `Pendências: ${totalOP} OP's + ${totalOS} OS | Total: ${totalPendencias}`,
+            "",
+            "Nº | Cliente 1ª Data Entrega | OP's e OS's | Recurso | Data de Corte e Separação | Dias | 1ª Data Entrega",
+            ...registros.map((registro, indice) => {
+                let corte = formatarDataCurta(registro.dataCorte);
+
+                if (registro.prioridade === 35 || registro.prioridade === 40) {
+                    corte = registro.classificacao || "";
+                }
+
+                return [
+                    indice + 1,
+                    registro.cliente || "",
+                    registro.numero || "",
+                    registro.recurso || "",
+                    corte,
+                    registro.dias ?? "",
+                    formatarData(registro.dataEntrega)
+                ].join(" | ");
+            })
+        ].join("\r\n");
+
+        const limite = "----=_PainelPCP_" + Date.now().toString(36);
+
+        const eml = [
+            `To: ${destinatariosPara.join(", ")}`,
+            `Cc: ${destinatariosCc.join(", ")}`,
+            `Subject: ${assunto}`,
+            "X-Unsent: 1",
+            "MIME-Version: 1.0",
+            `Content-Type: multipart/alternative; boundary="${limite}"`,
+            "",
+            `--${limite}`,
+            "Content-Type: text/plain; charset=UTF-8",
+            "Content-Transfer-Encoding: base64",
+            "",
+            codificarBase64UTF8(textoPlano),
+            `--${limite}`,
+            "Content-Type: text/html; charset=UTF-8",
+            "Content-Transfer-Encoding: base64",
+            "",
+            codificarBase64UTF8(html),
+            `--${limite}--`,
+            ""
+        ].join("\r\n");
+
+        const arquivo = new Blob([eml], {
+            type: "message/rfc822;charset=utf-8"
+        });
+
+        const url = URL.createObjectURL(arquivo);
+        const link = document.createElement("a");
+
+        const nomeArquivo = `Relatorio_PCP_${agora.getFullYear()}_${String(agora.getMonth() + 1).padStart(2, "0")}_${String(agora.getDate()).padStart(2, "0")}.eml`;
+
+        link.href = url;
+        link.download = nomeArquivo;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+
+        definirTexto(
+            "mensagemEmail",
+            `Arquivo ${nomeArquivo} gerado com ${totalPendencias} pendência(s). Abra o arquivo no Outlook, confira os destinatários e o conteúdo e clique em Enviar.`
+        );
+
+    } catch (erro) {
+        console.error("Erro ao preparar e-mail:", erro);
+        definirTexto("mensagemEmail", erro.message || "Não foi possível preparar o e-mail.");
+
+    } finally {
+        if (botao) {
+            botao.disabled = !dadosProcessados.atualizadoEm;
+            botao.textContent = "Preparar e-mail do relatório";
+        }
+    }
+}
+
+// =====================================================
+// CODIFICAR TEXTO UTF-8 EM BASE64
+// =====================================================
+
+function codificarBase64UTF8(texto) {
+    const bytes = new TextEncoder().encode(String(texto ?? ""));
+    let binario = "";
+    const tamanhoBloco = 0x8000;
+
+    for (let i = 0; i < bytes.length; i += tamanhoBloco) {
+        binario += String.fromCharCode(...bytes.subarray(i, i + tamanhoBloco));
+    }
+
+    const base64 = btoa(binario);
+    return base64.match(/.{1,76}/g)?.join("\r\n") || "";
+}
+
+// =====================================================
+// EXPORTAR RELATÓRIO PRINCIPAL PARA EXCEL
+// =====================================================
+
+function exportarRelatorioExcel() {
+    const botao = document.getElementById("btnExportarExcel");
+
+    try {
+        if (!dadosProcessados.atualizadoEm) {
+            throw new Error("Atualize os três relatórios antes de gerar o Excel.");
+        }
+
+        if (typeof XLSX === "undefined") {
+            throw new Error("A biblioteca Excel não foi carregada. Verifique a conexão com a internet.");
+        }
+
+        if (botao) {
+            botao.disabled = true;
+            botao.textContent = "Gerando Excel...";
+        }
+
+        const registros = [
+            ...dadosProcessados.ops,
+            ...dadosProcessados.ossPendentes
+        ];
+
+        const totalOP = dadosProcessados.ops.length;
+        const totalOS = dadosProcessados.ossPendentes.length;
+        const totalPendencias = totalOP + totalOS;
+
+        const linhas = [
+            ["RELATÓRIO DE OPs e OS's"],
+            [`ATUALIZADO EM ${formatarDataHora(dadosProcessados.atualizadoEm)}`],
+            [`Pendências: ${totalOP} OP's + ${totalOS} OS | Total: ${totalPendencias}`],
+            [
+                "Nº",
+                "Cliente 1ª Data Entrega",
+                "OP's e OS's",
+                "Recurso",
+                "Data de Corte e Separação",
+                "Dias",
+                "1ª Data Entrega"
+            ]
+        ];
+
+        registros.forEach((registro, indice) => {
+            let dataCorteOuClassificacao = registro.dataCorte || "";
+
+            if (registro.prioridade === 35 || registro.prioridade === 40) {
+                dataCorteOuClassificacao = registro.classificacao || "";
+            }
+
+            linhas.push([
+                indice + 1,
+                registro.cliente || "",
+                registro.numero || "",
+                registro.recurso || "",
+                dataCorteOuClassificacao,
+                registro.dias ?? "",
+                registro.dataEntrega || ""
+            ]);
+        });
+
+        if (registros.length === 0) {
+            linhas.push(["", "Nenhuma pendência encontrada.", "", "", "", "", ""]);
+        }
+
+        const planilha = XLSX.utils.aoa_to_sheet(linhas);
+
+        planilha["!merges"] = [
+            { s: { r: 0, c: 0 }, e: { r: 0, c: 6 } },
+            { s: { r: 1, c: 0 }, e: { r: 1, c: 6 } },
+            { s: { r: 2, c: 0 }, e: { r: 2, c: 6 } }
+        ];
+
+        planilha["!cols"] = [
+            { wch: 8 },
+            { wch: 34 },
+            { wch: 18 },
+            { wch: 18 },
+            { wch: 29 },
+            { wch: 10 },
+            { wch: 20 }
+        ];
+
+        const ultimaLinha = Math.max(4, linhas.length);
+
+        planilha["!autofilter"] = {
+            ref: `A4:G${ultimaLinha}`
+        };
+
+        for (let linha = 5; linha <= ultimaLinha; linha++) {
+            const celulaCorte = planilha[`E${linha}`];
+            const celulaEntrega = planilha[`G${linha}`];
+
+            if (celulaCorte && celulaCorte.v instanceof Date) {
+                celulaCorte.z = "dd/mm/yyyy";
+            }
+
+            if (celulaEntrega && celulaEntrega.v instanceof Date) {
+                celulaEntrega.z = "dd/mm/yyyy";
+            }
+        }
+
+        const workbook = XLSX.utils.book_new();
+
+        XLSX.utils.book_append_sheet(
+            workbook,
+            planilha,
+            "Relatório PCP"
+        );
+
+        workbook.Props = {
+            Title: "Relatório de Pendências PCP - Multiaços",
+            Subject: "Relatório de OPs e OSs pendentes",
+            Author: "Painel PCP - Multiaços",
+            CreatedDate: new Date()
+        };
+
+        const agora = new Date();
+
+        const nomeArquivo = [
+            "Relatorio_PCP",
+            agora.getFullYear(),
+            String(agora.getMonth() + 1).padStart(2, "0"),
+            String(agora.getDate()).padStart(2, "0")
+        ].join("_") + ".xlsx";
+
+        XLSX.writeFile(workbook, nomeArquivo, {
+            bookType: "xlsx",
+            compression: true
+        });
+
+        definirTexto(
+            "mensagemExportacao",
+            `Excel gerado: ${nomeArquivo}. O arquivo contém ${totalPendencias} pendência(s), conforme o relatório exibido no painel.`
+        );
+
+    } catch (erro) {
+        console.error("Erro ao gerar relatório Excel:", erro);
+
+        definirTexto(
+            "mensagemExportacao",
+            erro.message || "Não foi possível gerar o Excel."
+        );
+
+    } finally {
+        if (botao) {
+            botao.disabled = !dadosProcessados.atualizadoEm;
+            botao.textContent = "Gerar relatório Excel";
+        }
+    }
+}
+
+// =====================================================
+// RENDERIZAR ACOMPANHAMENTO DE OS
+// MOSTRA SOMENTE AS OSs PENDENTES
+// SEÇÃO SEMPRE VISÍVEL
+// =====================================================
+
+function renderizarAcompanhamentoOS() {
+    const secao = document.getElementById("acompanhamento-os");
+    const corpo = document.getElementById("corpo-acompanhamento-os");
+
+    if (!secao || !corpo) {
+        return;
+    }
+
+    // IMPORTANTE:
+    // A seção não será mais escondida quando estiver vazia.
+    // Isso permite que o menu navegue até ela normalmente.
+    secao.style.display = "";
+
+    corpo.replaceChildren();
+
+    const ossPendentes = dadosProcessados.ossPendentes || [];
+
+    if (ossPendentes.length === 0) {
+        adicionarLinhaVaziaComColspan(
+            corpo,
+            dadosProcessados.atualizadoEm
+                ? "Nenhuma OS pendente encontrada."
+                : "Importe os relatórios para visualizar o acompanhamento de OS.",
+            3
+        );
+
+        definirTexto(
+            "total-os-pendentes",
+            "0 OSs pendentes"
+        );
+
+        return;
+    }
+
+    ossPendentes.forEach((os, indice) => {
+        const linha = document.createElement("tr");
+
+        const valores = [
+            indice + 1,
+            os.numero,
+            os.cliente
+        ];
+
+        valores.forEach(valor => {
+            const celula = document.createElement("td");
+            celula.textContent = valor ?? "";
+            linha.appendChild(celula);
+        });
+
+        linha.dataset.tipo = "OS";
+
+        corpo.appendChild(linha);
+    });
+
+    definirTexto(
+        "total-os-pendentes",
+        `${ossPendentes.length} OSs pendentes`
+    );
+}
+
+// =====================================================
+// ADICIONAR LINHA VAZIA - RELATÓRIO PRINCIPAL
+// =====================================================
+
+function adicionarLinhaVazia(corpo, mensagem) {
+    adicionarLinhaVaziaComColspan(corpo, mensagem, 7);
+}
+
+// =====================================================
+// ADICIONAR LINHA VAZIA COM COLSPAN
+// =====================================================
+
+function adicionarLinhaVaziaComColspan(
+    corpo,
+    mensagem,
+    quantidadeColunas
+) {
+    const linha = document.createElement("tr");
+    const celula = document.createElement("td");
+
+    celula.colSpan = quantidadeColunas;
+    celula.className = "empty-state";
+    celula.textContent = mensagem;
+
+    linha.appendChild(celula);
+    corpo.appendChild(linha);
+}
+
+// =====================================================
+// ATUALIZAR DATA DA IMPORTAÇÃO
+// =====================================================
+
+function atualizarDataAtualizacao() {
+    const data = dadosProcessados.atualizadoEm;
+
+    if (!data) {
+        return;
+    }
+
+    definirTexto(
+        "ultima-atualizacao",
+        formatarDataHora(data)
+    );
+
+    definirTexto(
+        "data-relatorio",
+        `ATUALIZADO EM ${formatarData(data)} ÀS ${formatarHora(data)}`
+    );
+}
+
+// =====================================================
+// CONVERTER NÚMEROS
+// =====================================================
+
+function converterNumero(valor) {
+    if (
+        valor === "" ||
+        valor === null ||
+        valor === undefined
+    ) {
+        return null;
+    }
+
+    if (typeof valor === "number") {
+        return Number.isFinite(valor) ? valor : null;
+    }
+
+    const texto = String(valor)
+        .trim()
+        .replace(",", ".");
+
+    if (!texto) {
+        return null;
+    }
+
+    const numero = Number(texto);
+
+    return Number.isFinite(numero) ? numero : null;
+}
+
+// =====================================================
+// CONVERTER DATAS
+// =====================================================
+
+function converterData(valor) {
+    if (
+        valor === "" ||
+        valor === null ||
+        valor === undefined
+    ) {
+        return null;
+    }
+
+    if (
+        valor instanceof Date &&
+        !isNaN(valor.getTime())
+    ) {
+        return dataSemHorario(valor);
+    }
+
+    if (typeof valor === "number") {
+        const partes = XLSX.SSF.parse_date_code(valor);
+
+        if (partes) {
+            return criarDataValidada(
+                partes.y,
+                partes.m,
+                partes.d
+            );
+        }
+
+        return null;
     }
 
     const texto = String(valor).trim();
-    const brasileira = texto.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+
+    const brasileira = texto.match(
+        /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/
+    );
 
     if (brasileira) {
-        return `${brasileira[3]}-${brasileira[2].padStart(2, "0")}-${brasileira[1].padStart(2, "0")}`;
+        return criarDataValidada(
+            Number(brasileira[3]),
+            Number(brasileira[2]),
+            Number(brasileira[1])
+        );
     }
 
-    const iso = texto.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    const iso = texto.match(
+        /^(\d{4})-(\d{2})-(\d{2})$/
+    );
+
     if (iso) {
-        return `${iso[1]}-${iso[2].padStart(2, "0")}-${iso[3].padStart(2, "0")}`;
+        return criarDataValidada(
+            Number(iso[1]),
+            Number(iso[2]),
+            Number(iso[3])
+        );
     }
 
-    return "";
+    const tentativa = new Date(texto);
+
+    if (!isNaN(tentativa.getTime())) {
+        return dataSemHorario(tentativa);
+    }
+
+    return null;
 }
 
+// =====================================================
+// CRIAR DATA VALIDADA
+// =====================================================
 
-/* 3. CLASSIFICAÇÃO ERP */
+function criarDataValidada(ano, mes, dia) {
+    const data = new Date(
+        ano,
+        mes - 1,
+        dia
+    );
 
-function classificarOP(ordem) {
-    const prioridade = Number(ordem.prioridade);
-
-    if (prioridade === 33) return "Depósito";
-    if (prioridade === 35) return "Aguardando outros processos";
-    if (prioridade === 40) return "Qualidade";
-    if (Number.isInteger(prioridade) && prioridade >= 1 && prioridade <= 31) return "Prioridade normal";
-
-    return "Não classificada";
-}
-
-
-/* 4. FERIADOS E DIA ÚTIL ANTERIOR */
-
-function obterFeriados() {
-    const campo = document.getElementById("feriados");
-    if (!campo) return [];
-
-    return campo.value
-        .split(/[\n,;]+/)
-        .map(item => item.trim())
-        .filter(Boolean)
-        .map(item => {
-            const partes = item.split("/");
-            if (partes.length !== 3) return "";
-            const [dia, mes, ano] = partes;
-            if (!dia || !mes || ano.length !== 4) return "";
-            return `${ano}-${mes.padStart(2, "0")}-${dia.padStart(2, "0")}`;
-        })
-        .filter(Boolean);
-}
-
-function ehFeriado(data, feriados) {
-    return feriados.includes(formatarISO(data));
-}
-
-function ultimoDiaUtilAnterior(dataReferencia, feriados) {
-    const data = dataLocal(dataReferencia);
-    data.setDate(data.getDate() - 1);
-
-    while (data.getDay() === 0 || data.getDay() === 6 || ehFeriado(data, feriados)) {
-        data.setDate(data.getDate() - 1);
+    if (
+        data.getFullYear() !== ano ||
+        data.getMonth() !== mes - 1 ||
+        data.getDate() !== dia
+    ) {
+        return null;
     }
 
     return data;
 }
 
+// =====================================================
+// REMOVER HORÁRIO
+// =====================================================
 
-/* 5. DATA DE CORTE - MESMA REGRA DE DATESERIAL DO VBA */
-
-function calcularDataCorte(prioridade, dataHoje) {
-    const dia = Number(prioridade);
-
-    if (!Number.isInteger(dia) || dia < 1 || dia > 31) return null;
-
-    const hoje = dataLocal(dataHoje);
-    let ano = hoje.getFullYear();
-    let mes = hoje.getMonth();
-
-    /* Se o dia de prioridade ainda não chegou neste mês,
-       a referência é o mês anterior. */
-    if (dia > hoje.getDate()) {
-        mes--;
-    }
-
-    /*
-      O construtor Date ajusta dias que ultrapassam o mês,
-      reproduzindo o comportamento de DateSerial do VBA.
-      Exemplo: dia 31 em um mês de 30 dias passa para o mês seguinte.
-    */
-    return new Date(ano, mes, dia);
+function dataSemHorario(data) {
+    return new Date(
+        data.getFullYear(),
+        data.getMonth(),
+        data.getDate()
+    );
 }
 
-function calcularDias(dataCorte, dataHoje) {
-    const diferenca = dataLocal(dataHoje).getTime() - dataLocal(dataCorte).getTime();
-    return Math.floor(diferenca / 86400000);
+// =====================================================
+// COMPARAR DATAS
+// =====================================================
+
+function compararDatas(a, b) {
+    if (!a && !b) return 0;
+    if (!a) return 1;
+    if (!b) return -1;
+
+    return a.getTime() - b.getTime();
 }
 
+// =====================================================
+// FORMATAR DATA COMPLETA
+// =====================================================
 
-/* 6. LEITURA DOS ARQUIVOS EXCEL */
+function formatarData(data) {
+    if (!data) return "";
 
-async function lerArquivoExcel(arquivo) {
-    if (!arquivo) throw new Error("Arquivo não selecionado.");
-    if (typeof XLSX === "undefined") throw new Error("A biblioteca de leitura do Excel não foi carregada.");
+    const d = converterData(data);
 
-    const buffer = await arquivo.arrayBuffer();
-    return XLSX.read(buffer, { type: "array", cellDates: true });
+    if (!d) return "";
+
+    return [
+        String(d.getDate()).padStart(2, "0"),
+        String(d.getMonth() + 1).padStart(2, "0"),
+        d.getFullYear()
+    ].join("/");
 }
 
-function obterLinhasPlanilha(workbook, nomePreferido) {
-    const nome = workbook.SheetNames.find(
-        item => item.toLowerCase().trim() === nomePreferido.toLowerCase()
-    ) || workbook.SheetNames[0];
+// =====================================================
+// FORMATAR DATA CURTA
+// =====================================================
 
-    if (!nome) throw new Error("Nenhuma aba encontrada no arquivo.");
+function formatarDataCurta(data) {
+    if (!data) return "";
 
-    return XLSX.utils.sheet_to_json(workbook.Sheets[nome], {
-        header: 1,
-        defval: ""
-    });
+    const d = converterData(data);
+
+    if (!d) return "";
+
+    return [
+        String(d.getDate()).padStart(2, "0"),
+        String(d.getMonth() + 1).padStart(2, "0")
+    ].join("/");
 }
 
-function localizarCabecalhoERP(dados) {
-    const normalizar = texto => String(texto ?? "")
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "")
-        .toLowerCase()
-        .trim();
+// =====================================================
+// FORMATAR HORA
+// =====================================================
 
-    for (let i = 0; i < Math.min(dados.length, 15); i++) {
-        const colunaA = normalizar(dados[i][0]);
-        const colunaB = normalizar(dados[i][1]);
-
-        if (colunaA.includes("recurso") && colunaB.includes("ordem")) {
-            return i;
-        }
-    }
-
-    return 0;
+function formatarHora(data) {
+    return (
+        String(data.getHours()).padStart(2, "0") +
+        ":" +
+        String(data.getMinutes()).padStart(2, "0")
+    );
 }
 
+// =====================================================
+// FORMATAR DATA E HORA
+// =====================================================
 
-/* 7. CONVERTER AS 12 COLUNAS DO ERP */
-
-function converterLinhaERP(linha) {
-    const numero = String(linha[1] ?? "").trim();
-    if (!numero) return null;
-
-    const prioridadeTexto = String(linha[5] ?? "").trim();
-    const prioridade = prioridadeTexto !== "" && Number.isFinite(Number(prioridadeTexto))
-        ? Number(prioridadeTexto)
-        : null;
-
-    return {
-        numero,
-        recurso: String(linha[0] ?? "").trim(),
-        lotePai: String(linha[2] ?? "").trim(),
-        descricao: String(linha[3] ?? "").trim(),
-        quantidade: linha[4] ?? "",
-        prioridade,
-        statusERP: String(linha[6] ?? "").trim(),
-        entrega: normalizarDataERP(linha[7]),
-        cliente: String(linha[8] ?? "").trim(),
-        inicioProcesso: normalizarDataERP(linha[9]),
-        finalizacaoProcesso: normalizarDataERP(linha[10]),
-        localizacao: String(linha[11] ?? "").trim(),
-        classificacao: classificarOP({ prioridade }),
-        origem: "ERP"
-    };
+function formatarDataHora(data) {
+    return `${formatarData(data)} às ${formatarHora(data)}`;
 }
 
+// =====================================================
+// PROTEGER TEXTO EXIBIDO NO RESUMO
+// =====================================================
 
-/* 8. REGRAS DE PENDÊNCIA DA MACRO CORAÇÃO */
-
-function processarOPsERP(dados, dataHoje) {
-    const resultado = [];
-
-    dados.forEach(ordem => {
-        const prioridade = Number(ordem.prioridade);
-
-        /* A macro só considera prioridades de 1 a 31.
-           Assim, 33, 35 e 40 não entram neste relatório. */
-        if (!Number.isInteger(prioridade) || prioridade < 1 || prioridade > 31) return;
-
-        const dataCorte = calcularDataCorte(prioridade, dataHoje);
-        if (!dataCorte) return;
-
-        /* A macro inclui somente data de corte anterior a hoje. */
-        if (dataCorte >= dataLocal(dataHoje)) return;
-
-        resultado.push({
-            ...ordem,
-            dataCorte: formatarISO(dataCorte),
-            dias: calcularDias(dataCorte, dataHoje),
-            classificacao: "Pendência de corte",
-            origem: "ERP"
-        });
-    });
-
-    resultado.sort((a, b) => {
-        const corteA = dataDoISO(a.dataCorte);
-        const corteB = dataDoISO(b.dataCorte);
-        const diferencaCorte = corteA - corteB;
-
-        if (diferencaCorte !== 0) return diferencaCorte;
-
-        const entregaA = dataDoISO(a.entrega);
-        const entregaB = dataDoISO(b.entrega);
-
-        if (!entregaA && !entregaB) return 0;
-        if (!entregaA) return 1;
-        if (!entregaB) return -1;
-
-        return entregaA - entregaB;
-    });
-
-    return resultado;
+function escaparHTML(valor) {
+    return String(valor ?? "").replace(
+        /[&<>"']/g,
+        caractere => ({
+            "&": "&amp;",
+            "<": "&lt;",
+            ">": "&gt;",
+            '"': "&quot;",
+            "'": "&#39;"
+        })[caractere]
+    );
 }
 
+// =====================================================
+// GRÁFICOS DO PCP CONTROL CENTER
+// DADOS REAIS DOS RELATÓRIOS IMPORTADOS
+// =====================================================
 
-/* 9. CRUZAMENTO DE ORDENS DE SERVIÇO */
+function renderizarGraficos() {
+    const painel = document.getElementById("painel-graficos-pcp");
 
-function normalizarOS(valor) {
-    let numero = String(valor ?? "")
-        .replace(/\u00a0/g, " ")
-        .replace(/\t/g, "")
-        .trim();
-
-    if (!numero) return "";
-
-    const posicaoBarra = numero.indexOf("/");
-    if (posicaoBarra >= 0) numero = numero.substring(0, posicaoBarra);
-
-    return numero.trim();
-}
-
-function localizarAbaSeparacao(workbook, dataBusca) {
-    const nomeAba = String(dataBusca.getDate()).padStart(2, "0");
-    return workbook.SheetNames.find(nome => nome.trim() === nomeAba);
-}
-
-function obterOSsFinalizadas(workbook, dataBusca) {
-    const nomeAba = localizarAbaSeparacao(workbook, dataBusca);
-
-    if (!nomeAba) {
-        throw new Error(`A aba ${String(dataBusca.getDate()).padStart(2, "0")} não foi encontrada no arquivo de Separação.`);
-    }
-
-    const dados = XLSX.utils.sheet_to_json(workbook.Sheets[nomeAba], {
-        header: 1,
-        defval: ""
-    });
-
-    const osAprovadas = new Set();
-
-    /* A macro começa na linha 8: índice 7 no JavaScript.
-       B = cliente, C = OS, F = quantidade, M = quantidade concluída. */
-    for (let i = 7; i < dados.length; i++) {
-        const linha = dados[i];
-        const numeroOS = String(linha[2] ?? "").trim();
-        const cliente = String(linha[1] ?? "").trim();
-        const quantidade = Number(linha[5]);
-        const finalizada = Number(linha[12]);
-
-        if (!numeroOS || !cliente) continue;
-        if (!Number.isFinite(quantidade) || !Number.isFinite(finalizada)) continue;
-
-        if (finalizada >= quantidade) {
-            const numeroBase = normalizarOS(numeroOS);
-            if (numeroBase) osAprovadas.add(numeroBase);
-        }
-    }
-
-    return osAprovadas;
-}
-
-function processarOSs(dadosRelOS, osAprovadas) {
-    const resultado = [];
-    const adicionadas = new Set();
-
-    /* RELATORIO OS: dados começam na linha 3.
-       A = número da OS, C = cliente, E = entrega. */
-    for (let i = 2; i < dadosRelOS.length; i++) {
-        const linha = dadosRelOS[i];
-        const numeroOriginal = String(linha[0] ?? "").trim();
-        if (!numeroOriginal) continue;
-
-        const numeroBase = normalizarOS(numeroOriginal);
-        if (!numeroBase || !osAprovadas.has(numeroBase) || adicionadas.has(numeroBase)) continue;
-
-        resultado.push({
-            numero: numeroBase,
-            cliente: String(linha[2] ?? "").trim(),
-            descricao: "Ordem de Serviço",
-            entrega: normalizarDataERP(linha[4]),
-            recurso: "",
-            prioridade: "",
-            dataCorte: "",
-            dias: "",
-            status: "Finalizada na Separação",
-            classificacao: "OS aprovada no cruzamento",
-            origem: "OS"
-        });
-
-        adicionadas.add(numeroBase);
-    }
-
-    return resultado;
-}
-
-
-/* 10. IMPORTAR E PROCESSAR RELATÓRIOS */
-
-async function importarRelatorios() {
-    const mensagem = document.getElementById("mensagemImportacao");
-    const resumo = document.getElementById("resumoImportacao");
-    const botao = document.getElementById("btnImportarERP");
-
-    const arquivoERP = document.getElementById("arquivoERP").files[0];
-    const arquivoRelOS = document.getElementById("arquivoRelOS").files[0];
-    const arquivoSeparacao = document.getElementById("arquivoSeparacao").files[0];
-
-    if (!arquivoERP) {
-        alert("Selecione o relatório ERP.");
+    if (!painel) {
         return;
     }
 
-    botao.disabled = true;
-    mensagem.textContent = "Processando relatórios...";
-    resumo.textContent = "";
+    painel.replaceChildren();
 
-    try {
-        const dataHoje = dataLocal(new Date());
-        const feriados = obterFeriados();
+    const ops = dadosProcessados.ops || [];
+    const oss = dadosProcessados.ossPendentes || [];
 
-        /* IMPORTAÇÃO ERP */
-        const workbookERP = await lerArquivoExcel(arquivoERP);
-        const dadosERP = obterLinhasPlanilha(workbookERP, "RELATORIO ERP");
-        const cabecalhoERP = localizarCabecalhoERP(dadosERP);
-        const linhasERP = dadosERP.slice(cabecalhoERP + 1);
+    if (!dadosProcessados.atualizadoEm) {
+        const vazio = document.createElement("div");
+        vazio.className = "grafico-card largo";
 
-        const importadas = linhasERP.map(converterLinhaERP).filter(Boolean);
+        const mensagem = document.createElement("div");
+        mensagem.className = "grafico-vazio";
+        mensagem.textContent =
+            "Importe os três relatórios para visualizar os indicadores gráficos do PCP.";
 
-        if (importadas.length === 0) {
-            throw new Error("Nenhuma OP foi encontrada. Confira se selecionou a aba/relatório correto.");
-        }
-
-        /* Mantém somente a última ocorrência de cada número de OP. */
-        const mapaERP = new Map();
-        importadas.forEach(ordem => mapaERP.set(ordem.numero, ordem));
-        const novasImportadas = Array.from(mapaERP.values());
-
-        const novasPendencias = processarOPsERP(novasImportadas, dataHoje);
-
-        /* IMPORTAÇÃO OS: se os dois arquivos forem escolhidos,
-           faz o cruzamento. Se não forem, preserva a última importação de OS. */
-        let novasOS = ordensServico;
-        let dataBuscaOS = null;
-        let mensagemOS = "Cruzamento de OS não executado; os dados de OS anteriores foram mantidos.";
-
-        if (arquivoRelOS && arquivoSeparacao) {
-            dataBuscaOS = ultimoDiaUtilAnterior(dataHoje, feriados);
-
-            const workbookSeparacao = await lerArquivoExcel(arquivoSeparacao);
-            const osAprovadas = obterOSsFinalizadas(workbookSeparacao, dataBuscaOS);
-
-            const workbookRelOS = await lerArquivoExcel(arquivoRelOS);
-            const dadosRelOS = obterLinhasPlanilha(workbookRelOS, "RELATORIO OS");
-
-            novasOS = processarOSs(dadosRelOS, osAprovadas);
-            mensagemOS = `${novasOS.length} OS(s) incluída(s) no cruzamento.`;
-        } else if (Boolean(arquivoRelOS) !== Boolean(arquivoSeparacao)) {
-            mensagemOS = "Para cruzar as OSs, selecione tanto o RELATORIO OS quanto o arquivo de Separação. As OSs anteriores foram mantidas.";
-        }
-
-        /* Atualiza os dados somente após concluir o processamento. */
-        dadosERPImportados = novasImportadas;
-        ordensERP = novasPendencias;
-        ordensServico = novasOS;
-
-        salvarDados();
-        atualizarIndicadores();
-        carregarTabelaOP();
-
-        mensagem.textContent = "Relatórios processados com sucesso!";
-        resumo.textContent =
-            `Linhas ERP identificadas: ${novasImportadas.length}. ` +
-            `OPs pendentes pela regra da macro: ${novasPendencias.length}. ` +
-            `OSs exibidas: ${novasOS.length}. ` +
-            mensagemOS +
-            (dataBuscaOS ? ` Data de Separação consultada: ${formatarData(formatarISO(dataBuscaOS))}.` : "");
-
-    } catch (erro) {
-        console.error("Erro na integração:", erro);
-        mensagem.textContent = `Erro no processamento: ${erro.message}`;
-        resumo.textContent = "Os dados anteriores foram preservados.";
-    } finally {
-        botao.disabled = false;
-    }
-}
-
-
-/* 11. SALVAR DADOS */
-
-function salvarDados() {
-    localStorage.setItem("pcp_ordens_producao", JSON.stringify(ordensManuais));
-    localStorage.setItem("pcp_dados_erp_completos", JSON.stringify(dadosERPImportados));
-    localStorage.setItem("pcp_ordens_erp", JSON.stringify(ordensERP));
-    localStorage.setItem("pcp_ordens_servico", JSON.stringify(ordensServico));
-}
-
-
-/* 12. REUNIR ORDENS E ATUALIZAR INDICADORES */
-
-function obterTodasOrdens() {
-    const manuais = ordensManuais.map(ordem => ({ ...ordem, origem: "Manual" }));
-    return [...manuais, ...ordensERP, ...ordensServico];
-}
-
-function atualizarIndicadores() {
-    const totalOP = ordensManuais.length + ordensERP.length;
-    const totalOS = ordensServico.length;
-
-    const totalPendencias = ordensERP.length + ordensManuais.filter(ordem =>
-        ordem.status === "Pendente de lançamento" ||
-        ordem.status === "Aguardando processo"
-    ).length;
-
-    const totalProducao = ordensManuais.filter(ordem => ordem.status === "Em produção").length;
-
-    document.getElementById("totalOP").textContent = totalOP;
-    document.getElementById("totalOS").textContent = totalOS;
-    document.getElementById("totalPendencias").textContent = totalPendencias;
-    document.getElementById("totalProducao").textContent = totalProducao;
-}
-
-
-/* 13. TABELA */
-
-function carregarTabelaOP() {
-    const tabela = document.getElementById("tabelaOP");
-    tabela.innerHTML = "";
-
-    const ordens = obterTodasOrdens();
-
-    if (ordens.length === 0) {
-        tabela.innerHTML = '<tr><td colspan="10">Nenhuma ordem encontrada.</td></tr>';
+        vazio.appendChild(mensagem);
+        painel.appendChild(vazio);
         return;
     }
 
-    ordens.forEach(ordem => {
-        const linha = document.createElement("tr");
-
-        const campos = [
-            ordem.numero || "-",
-            ordem.cliente || "-",
-            ordem.descricao || "-",
-            formatarData(ordem.entrega),
-            ordem.prioridade ?? "-",
-            formatarData(ordem.dataCorte),
-            ordem.dias ?? "-",
-            ordem.status || ordem.statusERP || ordem.classificacao || classificarOP(ordem),
-            ordem.origem || "-"
-        ];
-
-        campos.forEach((valor, indice) => {
-            const celula = document.createElement("td");
-            celula.textContent = valor;
-
-            if (indice === 8) {
-                celula.className = ordem.origem === "ERP"
-                    ? "origem-erp"
-                    : ordem.origem === "OS"
-                        ? "origem-os"
-                        : "origem-manual";
-            }
-
-            linha.appendChild(celula);
-        });
-
-        const acoes = document.createElement("td");
-
-        if (ordem.origem === "Manual") {
-            /* Busca pelo número, pois obterTodasOrdens cria cópias dos objetos. */
-            const indiceManual = ordensManuais.findIndex(item => item.numero === ordem.numero);
-
-            const editar = document.createElement("button");
-            editar.type = "button";
-            editar.textContent = "Editar";
-            editar.className = "btn-editar";
-            editar.addEventListener("click", () => editarOP(indiceManual));
-
-            const excluir = document.createElement("button");
-            excluir.type = "button";
-            excluir.textContent = "Excluir";
-            excluir.className = "btn-excluir";
-            excluir.addEventListener("click", () => excluirOP(indiceManual));
-
-            acoes.append(editar, excluir);
-        } else {
-            acoes.textContent = "Importado";
-        }
-
-        linha.appendChild(acoes);
-        tabela.appendChild(linha);
-    });
+    renderizarGraficoComparativo(painel, ops, oss);
+    renderizarGraficoRecursos(painel, ops);
+    renderizarGraficoClassificacao(painel, ops);
 }
 
+// =====================================================
+// GRÁFICO 1 - OPs X OSs PENDENTES
+// =====================================================
 
-/* 14. CADASTRO E EDIÇÃO MANUAL */
+function renderizarGraficoComparativo(painel, ops, oss) {
+    const totalOP = ops.length;
+    const totalOS = oss.length;
+    const total = totalOP + totalOS;
 
-function limparFormularioEdicao() {
-    indiceEdicao = null;
-    document.getElementById("formOP").reset();
-    document.getElementById("numeroOP").readOnly = false;
-    document.querySelector("#formOP button[type='submit']").textContent = "+ Cadastrar OP";
-    removerBotaoCancelar();
-}
-
-function cadastrarOP(evento) {
-    evento.preventDefault();
-
-    const numero = document.getElementById("numeroOP").value.trim().toUpperCase();
-    const cliente = document.getElementById("clienteOP").value.trim();
-    const descricao = document.getElementById("descricaoOP").value.trim();
-    const entrega = document.getElementById("entregaOP").value;
-    const status = document.getElementById("statusOP").value;
-
-    const duplicada = obterTodasOrdens().some(
-        ordem => String(ordem.numero).toUpperCase() === numero
+    const card = criarCardGrafico(
+        "OPs x OSs pendentes",
+        "Distribuição das pendências identificadas"
     );
 
-    if (duplicada) {
-        alert("Já existe uma ordem com esse número!");
+    const conteudo = document.createElement("div");
+    conteudo.className = "grafico-conteudo";
+
+    if (total === 0) {
+        conteudo.appendChild(criarMensagemGrafico(
+            "Nenhuma pendência encontrada nos relatórios."
+        ));
+        card.appendChild(conteudo);
+        painel.appendChild(card);
         return;
     }
 
-    ordensManuais.push({ numero, cliente, descricao, entrega, status });
-    salvarDados();
-    atualizarIndicadores();
-    carregarTabelaOP();
-    document.getElementById("formOP").reset();
-    alert("OP cadastrada com sucesso!");
+    const percentualOP = (totalOP / total) * 100;
+    const percentualOS = (totalOS / total) * 100;
+
+    const donut = document.createElement("div");
+    donut.className = "grafico-donut";
+
+    donut.style.background = totalOP > 0 && totalOS > 0
+        ? `conic-gradient(
+            #00e58b 0% ${percentualOP}%,
+            #28b8ff ${percentualOP}% 100%
+        )`
+        : totalOP > 0
+            ? "conic-gradient(#00e58b 0% 100%)"
+            : "conic-gradient(#28b8ff 0% 100%)";
+
+    const centro = document.createElement("div");
+    centro.className = "grafico-donut-centro";
+
+    const numero = document.createElement("strong");
+    numero.textContent = total;
+
+    const legendaCentro = document.createElement("span");
+    legendaCentro.textContent = "Pendências";
+
+    centro.append(numero, legendaCentro);
+    donut.appendChild(centro);
+
+    const legenda = document.createElement("div");
+    legenda.className = "grafico-legenda";
+
+    legenda.appendChild(
+        criarItemLegenda("OPs pendentes", totalOP, "#00e58b")
+    );
+
+    legenda.appendChild(
+        criarItemLegenda("OSs pendentes", totalOS, "#28b8ff")
+    );
+
+    conteudo.append(donut, legenda);
+    card.appendChild(conteudo);
+    painel.appendChild(card);
 }
 
-function editarOP(indice) {
-    const ordem = ordensManuais[indice];
-    if (!ordem) return;
+// =====================================================
+// GRÁFICO 2 - OPs POR RECURSO
+// =====================================================
 
-    document.getElementById("numeroOP").value = ordem.numero;
-    document.getElementById("clienteOP").value = ordem.cliente;
-    document.getElementById("descricaoOP").value = ordem.descricao;
-    document.getElementById("entregaOP").value = ordem.entrega;
-    document.getElementById("statusOP").value = ordem.status;
+function renderizarGraficoRecursos(painel, ops) {
+    const card = criarCardGrafico(
+        "OPs por recurso",
+        "Distribuição das ordens de produção por recurso"
+    );
 
-    indiceEdicao = indice;
-    document.getElementById("numeroOP").readOnly = true;
-    document.querySelector("#formOP button[type='submit']").textContent = "Salvar alterações";
-    adicionarBotaoCancelar();
+    const conteudo = document.createElement("div");
+    conteudo.className = "grafico-conteudo";
 
-    document.querySelector(".cadastro-section").scrollIntoView({ behavior: "smooth" });
-}
-
-function salvarEdicaoOP() {
-    if (indiceEdicao === null) return;
-
-    const ordem = ordensManuais[indiceEdicao];
-    if (!ordem) return;
-
-    ordem.cliente = document.getElementById("clienteOP").value.trim();
-    ordem.descricao = document.getElementById("descricaoOP").value.trim();
-    ordem.entrega = document.getElementById("entregaOP").value;
-    ordem.status = document.getElementById("statusOP").value;
-
-    salvarDados();
-    atualizarIndicadores();
-    carregarTabelaOP();
-    limparFormularioEdicao();
-    alert("OP atualizada com sucesso!");
-}
-
-function cancelarEdicao() {
-    limparFormularioEdicao();
-}
-
-function adicionarBotaoCancelar() {
-    if (document.getElementById("btnCancelarEdicao")) return;
-
-    const botao = document.createElement("button");
-    botao.type = "button";
-    botao.id = "btnCancelarEdicao";
-    botao.className = "btn-excluir";
-    botao.textContent = "Cancelar edição";
-    botao.addEventListener("click", cancelarEdicao);
-
-    document.getElementById("formOP").appendChild(botao);
-}
-
-function removerBotaoCancelar() {
-    const botao = document.getElementById("btnCancelarEdicao");
-    if (botao) botao.remove();
-}
-
-function excluirOP(indice) {
-    const ordem = ordensManuais[indice];
-    if (!ordem) return;
-
-    if (!confirm(`Deseja realmente excluir ${ordem.numero}?`)) return;
-
-    ordensManuais.splice(indice, 1);
-
-    if (indiceEdicao === indice) {
-        limparFormularioEdicao();
-    } else if (indiceEdicao !== null && indiceEdicao > indice) {
-        indiceEdicao--;
+    if (ops.length === 0) {
+        conteudo.appendChild(criarMensagemGrafico(
+            "Nenhuma OP encontrada."
+        ));
+        card.appendChild(conteudo);
+        painel.appendChild(card);
+        return;
     }
 
-    salvarDados();
-    atualizarIndicadores();
-    carregarTabelaOP();
-}
+    const agrupamento = {};
 
+    ops.forEach(op => {
+        const recurso = String(op.recurso || "").trim() || "Não informado";
 
-/* 15. INICIALIZAÇÃO */
-
-function iniciarSistema() {
-    document.getElementById("formOP").addEventListener("submit", evento => {
-        if (indiceEdicao !== null) {
-            evento.preventDefault();
-            salvarEdicaoOP();
-        } else {
-            cadastrarOP(evento);
-        }
+        agrupamento[recurso] = (agrupamento[recurso] || 0) + 1;
     });
 
-    document.getElementById("btnImportarERP").addEventListener("click", importarRelatorios);
+    const recursos = Object.entries(agrupamento)
+        .sort((a, b) => b[1] - a[1]);
 
-    atualizarIndicadores();
-    carregarTabelaOP();
+    const maiorValor = Math.max(
+        ...recursos.map(item => item[1]),
+        1
+    );
+
+    const barras = document.createElement("div");
+    barras.className = "grafico-barras";
+
+    recursos.forEach(([recurso, quantidade]) => {
+        const item = document.createElement("div");
+        item.className = "grafico-barra-item";
+
+        const topo = document.createElement("div");
+        topo.className = "grafico-barra-topo";
+
+        const nome = document.createElement("span");
+        nome.className = "grafico-barra-nome";
+        nome.textContent = recurso;
+
+        const valor = document.createElement("strong");
+        valor.className = "grafico-barra-valor";
+        valor.textContent = quantidade;
+
+        topo.append(nome, valor);
+
+        const trilho = document.createElement("div");
+        trilho.className = "grafico-barra-trilho";
+
+        const preenchimento = document.createElement("div");
+        preenchimento.className =
+            "grafico-barra-preenchimento ciano";
+
+        preenchimento.style.width =
+            `${(quantidade / maiorValor) * 100}%`;
+
+        trilho.appendChild(preenchimento);
+        item.append(topo, trilho);
+        barras.appendChild(item);
+    });
+
+    conteudo.appendChild(barras);
+    card.appendChild(conteudo);
+    painel.appendChild(card);
 }
 
-iniciarSistema();
+// =====================================================
+// GRÁFICO 3 - CLASSIFICAÇÃO DAS OPs
+// =====================================================
+
+function renderizarGraficoClassificacao(painel, ops) {
+    const card = criarCardGrafico(
+        "Classificação das OPs",
+        "Distribuição conforme as regras de prioridade do PCP"
+    );
+
+    const conteudo = document.createElement("div");
+    conteudo.className = "grafico-conteudo";
+
+    if (ops.length === 0) {
+        conteudo.appendChild(criarMensagemGrafico(
+            "Nenhuma OP encontrada."
+        ));
+        card.appendChild(conteudo);
+        painel.appendChild(card);
+        return;
+    }
+
+    const classificacoes = [
+        {
+            nome: "Data de corte",
+            quantidade: ops.filter(
+                op => op.classificacao === "Data de corte"
+            ).length,
+            classe: "azul"
+        },
+        {
+            nome: "Aguardando outros processos",
+            quantidade: ops.filter(
+                op => op.prioridade === 35
+            ).length,
+            classe: "laranja"
+        },
+        {
+            nome: "Qualidade",
+            quantidade: ops.filter(
+                op => op.prioridade === 40
+            ).length,
+            classe: "ciano"
+        }
+    ];
+
+    const barras = document.createElement("div");
+    barras.className = "grafico-barras";
+
+    classificacoes.forEach(item => {
+        const linha = document.createElement("div");
+        linha.className = "grafico-barra-item";
+
+        const topo = document.createElement("div");
+        topo.className = "grafico-barra-topo";
+
+        const nome = document.createElement("span");
+        nome.className = "grafico-barra-nome";
+        nome.textContent = item.nome;
+
+        const valor = document.createElement("strong");
+        valor.className = "grafico-barra-valor";
+        valor.textContent = item.quantidade;
+
+        topo.append(nome, valor);
+
+        const trilho = document.createElement("div");
+        trilho.className = "grafico-barra-trilho";
+
+        const preenchimento = document.createElement("div");
+        preenchimento.className =
+            `grafico-barra-preenchimento ${item.classe}`;
+
+        preenchimento.style.width =
+            `${(item.quantidade / ops.length) * 100}%`;
+
+        trilho.appendChild(preenchimento);
+        linha.append(topo, trilho);
+        barras.appendChild(linha);
+    });
+
+    conteudo.appendChild(barras);
+    card.appendChild(conteudo);
+    painel.appendChild(card);
+}
+
+// =====================================================
+// CRIAR CARD DOS GRÁFICOS
+// =====================================================
+
+function criarCardGrafico(titulo, descricao) {
+    const card = document.createElement("section");
+    card.className = "grafico-card";
+
+    const cabecalho = document.createElement("div");
+    cabecalho.className = "grafico-cabecalho";
+
+    const nome = document.createElement("h3");
+    nome.textContent = titulo;
+
+    const detalhe = document.createElement("p");
+    detalhe.textContent = descricao;
+
+    cabecalho.append(nome, detalhe);
+    card.appendChild(cabecalho);
+
+    return card;
+}
+
+// =====================================================
+// CRIAR ITEM DA LEGENDA
+// =====================================================
+
+function criarItemLegenda(nome, quantidade, cor) {
+    const item = document.createElement("div");
+    item.className = "grafico-legenda-item";
+
+    const identificacao = document.createElement("div");
+    identificacao.style.display = "flex";
+    identificacao.style.alignItems = "center";
+    identificacao.style.gap = "9px";
+
+    const marcador = document.createElement("span");
+    marcador.className = "grafico-legenda-cor";
+    marcador.style.backgroundColor = cor;
+
+    const texto = document.createElement("span");
+    texto.textContent = nome;
+
+    const valor = document.createElement("strong");
+    valor.textContent = quantidade;
+
+    identificacao.append(marcador, texto);
+    item.append(identificacao, valor);
+
+    return item;
+}
+
+// =====================================================
+// MENSAGEM PARA GRÁFICOS SEM DADOS
+// =====================================================
+
+function criarMensagemGrafico(mensagem) {
+    const vazio = document.createElement("div");
+    vazio.className = "grafico-vazio";
+    vazio.textContent = mensagem;
+
+    return vazio;
+    
+}
